@@ -84,6 +84,7 @@ describe('public-toilet-audit-network API handler (#4317)', () => {
     const handler = createPublicToiletAuditNetworkHandler({
       getStore: async () => db,
       rateLimiter: createRateLimiter({ limit: 2, windowMs: 60000 }),
+      now: () => new Date('2026-12-24T12:00:00.000Z'),
     });
 
     // Reject PII
@@ -91,7 +92,7 @@ describe('public-toilet-audit-network API handler (#4317)', () => {
     await handler({
       method: 'POST',
       url: '/api/public-toilet-audit-network/corrections',
-      headers: { 'x-forwarded-for': '10.0.0.1' },
+      headers: { 'x-vercel-forwarded-for': '10.0.0.1' },
       body: {
         recordId: 'PTA-KA-BBMP-001',
         reasonCode: 'stale_source_url',
@@ -100,12 +101,12 @@ describe('public-toilet-audit-network API handler (#4317)', () => {
     }, piiRes);
     expect(piiRes.statusCode).toBe(400);
 
-    // Valid correction
+    // Valid correction #1
     const okRes = makeRes();
     await handler({
       method: 'POST',
       url: '/api/public-toilet-audit-network/corrections',
-      headers: { 'x-forwarded-for': '10.0.0.1' },
+      headers: { 'x-vercel-forwarded-for': '10.0.0.1' },
       body: {
         recordId: 'PTA-KA-BBMP-001',
         reasonCode: 'conflicting_official_circular',
@@ -114,15 +115,15 @@ describe('public-toilet-audit-network API handler (#4317)', () => {
       },
     }, okRes);
     expect(okRes.statusCode).toBe(201);
-    expect(okRes.body.receiptCode).toMatch(/^PTA-COR-/);
+    expect(okRes.body.receiptCode).toMatch(/^PTA-COR-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}$/);
     expect(okRes.body.message).toContain('does NOT submit');
 
-    // Rate limit 3rd call from same IP
+    // Rate limit 3rd call from same trusted IP
     const rlRes = makeRes();
     await handler({
       method: 'POST',
       url: '/api/public-toilet-audit-network/corrections',
-      headers: { 'x-forwarded-for': '10.0.0.1' },
+      headers: { 'x-vercel-forwarded-for': '10.0.0.1' },
       body: {
         recordId: 'PTA-KA-BBMP-001',
         reasonCode: 'stale_source_url',
@@ -131,6 +132,35 @@ describe('public-toilet-audit-network API handler (#4317)', () => {
     }, rlRes);
     expect(rlRes.statusCode).toBe(429);
     expect(rlRes.headers['Retry-After']).toBeDefined();
+
+    // Missing trusted Vercel headers must NOT share an "unknown" bucket or collide at same timestamp
+    const noHeader1 = makeRes();
+    await handler({
+      method: 'POST',
+      url: '/api/public-toilet-audit-network/corrections',
+      headers: {},
+      body: {
+        recordId: 'PTA-KA-BBMP-001',
+        reasonCode: 'stale_source_url',
+        summary: 'First same-millisecond correction without edge header.',
+      },
+    }, noHeader1);
+    const noHeader2 = makeRes();
+    await handler({
+      method: 'POST',
+      url: '/api/public-toilet-audit-network/corrections',
+      headers: { 'x-forwarded-for': '203.0.113.5' },
+      body: {
+        recordId: 'PTA-KA-BBMP-001',
+        reasonCode: 'incorrect_hours_or_status',
+        summary: 'Second same-millisecond correction with untrusted header.',
+      },
+    }, noHeader2);
+    expect(noHeader1.statusCode).toBe(201);
+    expect(noHeader2.statusCode).toBe(201);
+    expect(noHeader2.body.receiptCode).not.toBe(noHeader1.body.receiptCode);
+    expect(noHeader1.body.receiptCode).not.toBe(okRes.body.receiptCode);
+    expect(db.collections.get('publicToiletAuditCorrections').size).toBe(3);
   });
 
   it('enforces server-side RBAC, jurisdiction scope, optimistic concurrency (409), and audit logging', async () => {
@@ -143,6 +173,7 @@ describe('public-toilet-audit-network API handler (#4317)', () => {
 
     const handler = createPublicToiletAuditNetworkHandler({
       getStore: async () => db,
+      now: () => new Date('2026-12-24T12:00:00.000Z'),
       verifyActor: async (req) => {
         const key = req.headers?.authorization?.replace('Bearer ', '');
         if (!key || !actors[key]) return { ok: false, status: 401, error: 'Authentication required.' };
@@ -178,6 +209,22 @@ describe('public-toilet-audit-network API handler (#4317)', () => {
       },
     }, wrongJurisdiction);
     expect(wrongJurisdiction.statusCode).toBe(403);
+
+    // Future lastVerifiedDate relative to injected handler clock -> 400
+    const futureRes = makeRes();
+    await handler({
+      method: 'POST',
+      url: '/api/public-toilet-audit-network/review',
+      headers: { authorization: 'Bearer globalAdmin' },
+      body: {
+        recordId: 'PTA-KA-BBMP-001',
+        action: REVIEW_ACTIONS.APPROVE,
+        reason: 'Testing injected clock future-date rejection.',
+        lastVerifiedDate: '2026-12-25',
+        expectedRevision: 1,
+      },
+    }, futureRes);
+    expect(futureRes.statusCode).toBe(400);
 
     // Global admin approves conflicting BBMP record -> 200 rev 2 + audit entry
     const approved = makeRes();

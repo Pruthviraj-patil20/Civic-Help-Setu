@@ -149,7 +149,14 @@ export default function ToiletAuditNetworkWorkspace({
   const [draftMessage, setDraftMessage] = useState('');
 
   // Summary, review gate & export
-  const [editableSummary, setEditableSummary] = useState('');
+  const [editableSummary, setEditableSummary] = useState(() => buildEditableAuditSummary({
+    record: overlayRecords.find((r) => r.id === selectedRecordId) || null,
+    issueCategory,
+    observationDate,
+    checkedItems: [],
+    observationNotes: '',
+    evidenceInventory: [],
+  }));
   const [summaryReviewed, setSummaryReviewed] = useState(false);
   const [exportStatus, setExportStatus] = useState('');
 
@@ -196,7 +203,7 @@ export default function ToiletAuditNetworkWorkspace({
     [overlayRecords, selectedRecordId],
   );
 
-  // Sync generated editable summary whenever user hasn't locked it (or regenerate button clicked)
+  // Sync generated editable summary only when user explicitly clicks Regenerate or selects a facility
   const regenerateSummary = useCallback(() => {
     const generated = buildEditableAuditSummary({
       record: selectedRecord,
@@ -210,21 +217,6 @@ export default function ToiletAuditNetworkWorkspace({
     setSummaryReviewed(false);
     setExportStatus('');
   }, [selectedRecord, issueCategory, observationDate, checkedItems, observationNotes, evidenceInventory]);
-
-  useEffect(() => {
-    if (!editableSummary) {
-      setEditableSummary(
-        buildEditableAuditSummary({
-          record: selectedRecord,
-          issueCategory,
-          observationDate,
-          checkedItems,
-          observationNotes,
-          evidenceInventory,
-        }),
-      );
-    }
-  }, [editableSummary, selectedRecord, issueCategory, observationDate, checkedItems, observationNotes, evidenceInventory]);
 
   const searchResults = useMemo(
     () => searchAuditRecords(overlayRecords, filters),
@@ -288,8 +280,19 @@ export default function ToiletAuditNetworkWorkspace({
   const handleSelectRecordForAudit = (recordId) => {
     setSelectedRecordId(recordId);
     setCorrectionRecordId(recordId);
-    setEditableSummary('');
+    const nextRecord = overlayRecords.find((r) => r.id === recordId) || null;
+    setEditableSummary(
+      buildEditableAuditSummary({
+        record: nextRecord,
+        issueCategory,
+        observationDate,
+        checkedItems,
+        observationNotes,
+        evidenceInventory,
+      }),
+    );
     setSummaryReviewed(false);
+    setExportStatus('');
     setActiveTab('checklist');
   };
 
@@ -1236,7 +1239,7 @@ export default function ToiletAuditNetworkWorkspace({
             <button
               type="button"
               className="tan-btn tan-btn--primary"
-              disabled={!summaryReviewed}
+              disabled={!summaryReviewed || !editableSummary.trim()}
               onClick={handleCopySummary}
             >
               <Copy size={15} aria-hidden="true" /> Copy summary
@@ -1244,7 +1247,7 @@ export default function ToiletAuditNetworkWorkspace({
             <button
               type="button"
               className="tan-btn"
-              disabled={!summaryReviewed}
+              disabled={!summaryReviewed || !editableSummary.trim()}
               onClick={handleDownloadTxt}
             >
               <Download size={15} aria-hidden="true" /> Download TXT
@@ -1252,7 +1255,7 @@ export default function ToiletAuditNetworkWorkspace({
             <button
               type="button"
               className="tan-btn"
-              disabled={!summaryReviewed}
+              disabled={!summaryReviewed || !editableSummary.trim()}
               onClick={handleDownloadJson}
             >
               <Download size={15} aria-hidden="true" /> Download JSON
@@ -1260,7 +1263,7 @@ export default function ToiletAuditNetworkWorkspace({
             <button
               type="button"
               className="tan-btn"
-              disabled={!summaryReviewed}
+              disabled={!summaryReviewed || !editableSummary.trim()}
               onClick={handlePrint}
             >
               <Printer size={15} aria-hidden="true" /> Print checklist

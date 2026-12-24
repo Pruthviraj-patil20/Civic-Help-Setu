@@ -234,7 +234,16 @@ describe('toiletAuditNetworkEngine (#4317)', () => {
       action: REVIEW_ACTIONS.APPROVE,
       reason: 'Confirmed active portal URL directly on official municipal notice.',
       lastVerifiedDate: '2026-12-20',
+      now: NOW,
     }).nextStatus).toBe(VERIFICATION_STATUS.VERIFIED);
+
+    expect(validateReviewTransition({
+      currentStatus: VERIFICATION_STATUS.CONFLICTING,
+      action: REVIEW_ACTIONS.APPROVE,
+      reason: 'Testing future verified date rejection with injected clock.',
+      lastVerifiedDate: '2026-12-25',
+      now: NOW,
+    }).valid).toBe(false);
 
     const catalog = getAuditCatalog({ now: NOW });
     const summary = buildEditableAuditSummary({

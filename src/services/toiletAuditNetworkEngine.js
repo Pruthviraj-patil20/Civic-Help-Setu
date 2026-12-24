@@ -745,6 +745,7 @@ export function validateReviewTransition({
   action,
   reason,
   lastVerifiedDate = null,
+  now = new Date(),
 }) {
   const errors = [];
   if (!Object.values(REVIEW_ACTIONS).includes(action)) {
@@ -772,7 +773,7 @@ export function validateReviewTransition({
     if (!parsed) {
       errors.push('lastVerifiedDate must be a valid YYYY-MM-DD calendar date.');
     } else {
-      const today = new Date();
+      const today = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
       const todayUtc = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
       if (parsed.getTime() > todayUtc) {
         errors.push('lastVerifiedDate cannot be in the future.');

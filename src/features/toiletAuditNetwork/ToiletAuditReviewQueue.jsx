@@ -48,11 +48,12 @@ export default function ToiletAuditReviewQueue({ auth }) {
         setQueueError(queueRes.error || 'Server refused access to the maintainer review queue.');
         return;
       }
-      setRecords(queueRes.data?.records || []);
+      const loadedRecords = queueRes.data?.records || [];
+      setRecords(loadedRecords);
       setPendingCorrections(queueRes.data?.pendingCorrections || []);
       setReviewerRef(queueRes.data?.reviewerRef || '');
-      if (!selectedId && queueRes.data?.records?.[0]?.id) {
-        setSelectedId(queueRes.data.records[0].id);
+      if (loadedRecords[0]?.id) {
+        setSelectedId((prev) => prev || loadedRecords[0].id);
       }
       if (auditRes.ok) {
         setAuditEntries(auditRes.data?.entries || []);
@@ -62,7 +63,7 @@ export default function ToiletAuditReviewQueue({ auth }) {
     } finally {
       setLoading(false);
     }
-  }, [isUiAdmin, getSessionToken, selectedId]);
+  }, [isUiAdmin, getSessionToken]);
 
   useEffect(() => {
     if (isUiAdmin) {

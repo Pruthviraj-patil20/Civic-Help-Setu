@@ -18,7 +18,7 @@
  *  - Rate limiting and single-flight dedup guard public submission endpoints.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { defaultVerifyApprovalActor } from './agent-approval-inbox.js';
 import { getFirestoreAdmin } from '../firebaseAdmin.js';
 import { createRateLimiter, createSingleFlight, clientKey } from '../abuseGuard.js';
@@ -84,15 +84,13 @@ function isJurisdictionPermitted(actorJurisdiction, record) {
   return candidates.includes(scope);
 }
 
-function makeReceiptCode(recordId, timestamp) {
-  const seed = `${recordId}|${timestamp}|TOILET_AUDIT_CORRECTION`;
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  const u = hash >>> 0;
-  return `PTA-COR-${(u & 0xffff).toString(16).toUpperCase().padStart(4, '0')}-${((u >>> 16) & 0xffff).toString(16).toUpperCase().padStart(4, '0')}`;
+function makeReceiptCode(recordId, timestamp, summary = '') {
+  const entropy = randomBytes(8).toString('hex');
+  const digest = createHash('sha256')
+    .update(`${recordId}|${timestamp}|${summary}|${entropy}|TOILET_AUDIT_CORRECTION`)
+    .digest('hex')
+    .toUpperCase();
+  return `PTA-COR-${digest.slice(0, 4)}-${digest.slice(4, 8)}-${digest.slice(8, 12)}`;
 }
 
 export function createPublicToiletAuditNetworkHandler({
@@ -163,15 +161,17 @@ export function createPublicToiletAuditNetworkHandler({
 
       // 2. Public POST /api/public-toilet-audit-network/corrections
       if (method === 'POST' && action === 'corrections') {
-        const key = clientKey(req.headers || {}) || 'unknown';
-        const rate = rateLimiter.take(key);
-        if (!rate.allowed) {
-          res.setHeader('Retry-After', String(rate.retryAfterSeconds));
-          return reply(429, {
-            ok: false,
-            error: 'Too many correction requests from this network. Please wait before trying again.',
-            retryAfterSeconds: rate.retryAfterSeconds,
-          });
+        const key = clientKey(req.headers || {});
+        if (key) {
+          const rate = rateLimiter.take(key);
+          if (!rate.allowed) {
+            res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+            return reply(429, {
+              ok: false,
+              error: 'Too many correction requests from this network. Please wait before trying again.',
+              retryAfterSeconds: rate.retryAfterSeconds,
+            });
+          }
         }
 
         const parsed = parseBody(req.body);
@@ -194,7 +194,11 @@ export function createPublicToiletAuditNetworkHandler({
         const dedupKey = `corr:${validation.sanitized.recordId}:${validation.sanitized.reasonCode}:${createHash('sha256').update(validation.sanitized.summary).digest('hex').slice(0, 16)}`;
         const result = await singleFlight.run(dedupKey, async () => {
           const timestamp = now().toISOString();
-          const receiptCode = makeReceiptCode(validation.sanitized.recordId, timestamp);
+          const receiptCode = makeReceiptCode(
+            validation.sanitized.recordId,
+            timestamp,
+            validation.sanitized.summary,
+          );
           const entry = {
             receiptCode,
             recordId: validation.sanitized.recordId,
@@ -308,7 +312,8 @@ export function createPublicToiletAuditNetworkHandler({
           }
 
           const reviewRef = db.collection(REVIEWS_COLLECTION).doc(recordId);
-          const timestamp = now().toISOString();
+          const currentTime = now();
+          const timestamp = currentTime.toISOString();
           const reviewerRef = pseudonymousReviewerRef(actor.actorId);
 
           const outcome = await db.runTransaction(async (tx) => {
@@ -326,6 +331,7 @@ export function createPublicToiletAuditNetworkHandler({
               action: body.action,
               reason: body.reason,
               lastVerifiedDate: body.lastVerifiedDate ?? null,
+              now: currentTime,
             });
             if (!transition.valid) {
               return { invalid: true, errors: transition.errors };
@@ -346,7 +352,7 @@ export function createPublicToiletAuditNetworkHandler({
                 || null,
             };
 
-            const auditId = `aud-${recordId}-${nextRevision}-${Date.now()}`;
+            const auditId = `aud-${recordId}-${nextRevision}-${currentTime.getTime()}`;
             const auditEntry = {
               auditId,
               recordId,
